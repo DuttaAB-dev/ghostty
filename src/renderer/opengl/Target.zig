@@ -20,10 +20,13 @@
 const Self = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
 const egl = gl.egl;
 const Dmabuf = @import("../Dmabuf.zig");
+
+const is_gles = builtin.target.abi.isAndroid();
 
 const log = std.log.scoped(.opengl);
 
@@ -198,8 +201,13 @@ fn blitToExport(self: *const Self) !void {
     // the values may be linearized as they're copied, but even though
     // the draw framebuffer has a linear internal format, the values in
     // it should be sRGB, not linear!
-    try gl.disable(gl.c.GL_FRAMEBUFFER_SRGB);
-    defer gl.enable(gl.c.GL_FRAMEBUFFER_SRGB) catch |err| {
+    const srgb_toggled = if (is_gles)
+        if (gl.disable(gl.c.GL_FRAMEBUFFER_SRGB)) |_| true else |_| false
+    else blk: {
+        try gl.disable(gl.c.GL_FRAMEBUFFER_SRGB);
+        break :blk true;
+    };
+    defer if (srgb_toggled) gl.enable(gl.c.GL_FRAMEBUFFER_SRGB) catch |err| {
         log.err("Error re-enabling GL_FRAMEBUFFER_SRGB, err={}", .{err});
     };
 

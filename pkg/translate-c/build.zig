@@ -148,6 +148,22 @@ pub fn init(b: *std.Build, options: Options) !Translator {
     for (options.link_libs) |lib| translated.linkLibrary(lib);
     for (options.include_paths) |path| translated.addIncludePath(path);
     for (options.system_include_paths) |path| translated.addSystemIncludePath(path);
+    if (options.target.result.abi.isAndroid()) {
+        if (b.graph.environ_map.get("ANDROID_NDK_HOME")) |ndk| {
+            const sysroot = b.pathJoin(&.{ ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64", "sysroot" });
+            translated.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "include" }) });
+            const triple = switch (options.target.result.cpu.arch) {
+                .aarch64 => "aarch64-linux-android",
+                .arm => "arm-linux-androideabi",
+                .x86_64 => "x86_64-linux-android",
+                .x86 => "i686-linux-android",
+                else => null,
+            };
+            if (triple) |t| {
+                translated.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "include", t }) });
+            }
+        }
+    }
     for (options.link_frameworks) |framework| translated.mod.linkFramework(framework, .{});
     return translated;
 }
@@ -177,10 +193,40 @@ pub fn initTranslator(b: *std.Build, options: Options) !Translator {
                 switch (try apple_sdk.pathsForTarget(this_dep.builder, options.target.result)) {
                     inline else => |paths| break :libc_file paths.libc,
                 }
+            } else if (options.target.result.abi.isAndroid()) android_libc: {
+                const ndk = b.graph.environ_map.get("ANDROID_NDK_HOME") orelse break :android_libc null;
+                const api_level = @min(options.target.result.os.version_range.linux.android, 35);
+                const triple = switch (options.target.result.cpu.arch) {
+                    .aarch64 => "aarch64-linux-android",
+                    .arm => "arm-linux-androideabi",
+                    .x86_64 => "x86_64-linux-android",
+                    .x86 => "i686-linux-android",
+                    else => break :android_libc null,
+                };
+                const sysroot = b.pathJoin(&.{ ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64", "sysroot" });
+                const include_dir = b.pathJoin(&.{ sysroot, "usr", "include" });
+                const sys_include_dir = b.pathJoin(&.{ sysroot, "usr", "include", triple });
+                const c_runtime_dir = b.pathJoin(&.{ sysroot, "usr", "lib", triple, b.fmt("{d}", .{api_level}) });
+                const libc_txt = b.fmt(
+                    \\include_dir={s}
+                    \\sys_include_dir={s}
+                    \\cc_dir={s}
+                    \\crt_dir={s}
+                    \\msvc_lib_dir=
+                    \\kernel32_lib_dir=
+                    \\darwin_sdk_dir=
+                , .{ include_dir, sys_include_dir, c_runtime_dir, c_runtime_dir });
+                break :android_libc b.addWriteFiles().add("android-libc.txt", libc_txt);
             } else null,
             .direct => |libc_file| libc_file,
         },
-        .extra_args = options.extra_args,
+        .extra_args = if (options.target.result.abi.isAndroid())
+            std.mem.concat(b.allocator, []const u8, &.{
+                &.{ "-DBIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD=1", "-D__GI_SCANNER__=1" },
+                options.extra_args,
+            }) catch options.extra_args
+        else
+            options.extra_args,
     });
 }
 

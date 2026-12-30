@@ -360,8 +360,60 @@ pub const RenderSurface = extern struct {
     fn rebuildTexture(self: *Self, frame: ExportedFrame) !void {
         switch (frame) {
             .dmabuf => |dmabuf| try self.rebuildDmabufTexture(dmabuf),
+            .gl_texture => |gl_tex| try self.rebuildGlTexture(gl_tex),
             .memory => |memory| try self.rebuildMemoryTexture(memory),
         }
+    }
+
+    /// Holder for a zero-copy `GdkGLTexture` backed by our shared texture pool.
+    const GlTextureHolder = struct {
+        alloc: std.mem.Allocator,
+        frame: ExportedFrame.GlTexture,
+    };
+
+    /// Build a zero-copy `GdkGLTexture` from a pooled GL texture in the shared
+    /// EGL context group and set it as our current texture.
+    fn rebuildGlTexture(self: *Self, frame: ExportedFrame.GlTexture) !void {
+        const priv = self.private();
+        const app = Application.default();
+        const gtk_gl_ctx = app.sharedGlContext() orelse {
+            frame.deinit();
+            return error.GlContextUnavailable;
+        };
+
+        const alloc = app.allocator();
+        const holder = alloc.create(GlTextureHolder) catch |err| {
+            frame.deinit();
+            return err;
+        };
+        holder.* = .{ .alloc = alloc, .frame = frame };
+
+        const builder = gdk.GLTextureBuilder.new();
+        defer builder.unref();
+
+        builder.setContext(gtk_gl_ctx);
+        builder.setId(frame.id);
+        builder.setWidth(@intCast(frame.width));
+        builder.setHeight(@intCast(frame.height));
+        builder.setFormat(.r8g8b8a8_premultiplied);
+        if (frame.sync) |sync| {
+            builder.setSync(sync);
+        }
+
+        // The texture owns `holder` now and releases it through `glTextureDestroy`.
+        const texture = builder.build(&glTextureDestroy, holder);
+
+        if (priv.texture) |old| old.as(gobject.Object).unref();
+        priv.texture = texture;
+    }
+
+    /// Destroy callback for `GdkGLTexture`. Returns the texture ID and optional
+    /// `GLsync` back to the render thread's recycle pool without calling GL off
+    /// the render thread.
+    fn glTextureDestroy(data: ?*anyopaque) callconv(.c) void {
+        const holder: *GlTextureHolder = @ptrCast(@alignCast(data orelse return));
+        holder.frame.deinit();
+        holder.alloc.destroy(holder);
     }
 
     /// Build a `GdkDmabufTexture` from the present and set it as our

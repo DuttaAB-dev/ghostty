@@ -9,9 +9,12 @@
 const Device = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
-const egl = gl.egl;
+pub const egl = gl.egl;
+
+const is_gles = builtin.target.abi.isAndroid();
 
 const log = std.log.scoped(.opengl);
 
@@ -21,6 +24,10 @@ pub const Options = struct {
     /// Caller is responsible for managing the lifetime of the display.
     /// The default EGL display will be used when null.
     display: ?*egl.Display = null,
+
+    /// Optional EGL context to share textures with (used on Android for
+    /// zero-copy `GdkGLTexture` presentation).
+    share_context: ?*egl.Context = null,
 };
 
 /// The EGL display.
@@ -34,29 +41,44 @@ display: *egl.Display,
 /// once here so that all contexts share compatible capabilities.
 config: *egl.Config,
 
+/// Optional EGL context whose texture namespace we share with.
+share_context: ?*egl.Context = null,
+
 pub fn init(alloc: Allocator, options: Options) !*Device {
     const self = try alloc.create(Device);
     errdefer alloc.destroy(self);
 
     try egl.load();
 
-    const display = options.display orelse egl.Display.initPlatform(
-        egl.c.EGL_PLATFORM_SURFACELESS_MESA,
-        egl.c.EGL_DEFAULT_DISPLAY,
-        null,
-    ) catch |err| {
-        if (err == error.BadParameter) logUnsupportedPlatform();
-        return err;
+    const display = options.display orelse blk: {
+        if (is_gles) {
+            break :blk egl.Display.initPlatform(
+                egl.c.EGL_PLATFORM_SURFACELESS_MESA,
+                egl.c.EGL_DEFAULT_DISPLAY,
+                null,
+            ) catch egl.Display.initDefault() catch |err| {
+                logUnsupportedPlatform();
+                return err;
+            };
+        }
+        break :blk egl.Display.initPlatform(
+            egl.c.EGL_PLATFORM_SURFACELESS_MESA,
+            egl.c.EGL_DEFAULT_DISPLAY,
+            null,
+        ) catch |err| {
+            if (err == error.BadParameter) logUnsupportedPlatform();
+            return err;
+        };
     };
 
     log.info("EGL vendor={s}", .{display.queryString(.vendor) orelse "(unknown)"});
     log.info("EGL extensions={s}", .{display.queryString(.extensions) orelse "(unknown)"});
 
     // Choose a config. We need a config that is renderable with
-    // OpenGL and a RGBA8 color buffer.
+    // OpenGL ES 3.x on Android or desktop OpenGL elsewhere, with RGBA8.
     const config = egl.Config.choose(display, &.{
-        egl.c.EGL_SURFACE_TYPE,    0,
-        egl.c.EGL_RENDERABLE_TYPE, egl.c.EGL_OPENGL_BIT,
+        egl.c.EGL_SURFACE_TYPE,    if (is_gles) egl.c.EGL_PBUFFER_BIT else 0,
+        egl.c.EGL_RENDERABLE_TYPE, if (is_gles) egl.c.EGL_OPENGL_ES3_BIT else egl.c.EGL_OPENGL_BIT,
         egl.c.EGL_RED_SIZE,        8,
         egl.c.EGL_GREEN_SIZE,      8,
         egl.c.EGL_BLUE_SIZE,       8,
@@ -69,6 +91,7 @@ pub fn init(alloc: Allocator, options: Options) !*Device {
     self.* = .{
         .display = display,
         .config = config,
+        .share_context = options.share_context,
     };
     return self;
 }

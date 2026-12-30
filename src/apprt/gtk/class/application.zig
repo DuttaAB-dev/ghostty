@@ -239,6 +239,10 @@ pub const Application = extern struct {
         // unref'd on dispose. See ringBell and media.zig.
         bell_media: ?*gtk.MediaFile = null,
 
+        /// Shared surfaceless `GdkGLContext` used on Android/GLES for zero-copy
+        /// `GdkGLTexture` presentation.
+        shared_gl_context: ?*gdk.GLContext = null,
+
         pub var offset: c_int = 0;
     };
 
@@ -269,7 +273,11 @@ pub const Application = extern struct {
 
         // Capture GLib/GObject/GTK log messages and funnel them through Zig's
         // logging system rather than just getting dumped directly to stderr.
-        _ = glib.logSetWriterFunc(glibLogWriterFunction, null, null);
+        // On Android, gdk-android already registers a log writer func (to logcat),
+        // and GLib aborts if g_log_set_writer_func() is called twice.
+        if (comptime !@import("builtin").target.abi.isAndroid()) {
+            _ = glib.logSetWriterFunc(glibLogWriterFunction, null, null);
+        }
 
         // The AT-SPI bridge fetches our program and application names
         // when the application initializes and establishes itself over D-Bus.
@@ -862,6 +870,16 @@ pub const Application = extern struct {
         return &self.private().open_uri;
     }
 
+    pub fn sharedGlContext(self: *Self) ?*gdk.GLContext {
+        return self.private().shared_gl_context;
+    }
+
+    pub fn setSharedGlContext(self: *Self, ctx: ?*gdk.GLContext) void {
+        const priv = self.private();
+        if (priv.shared_gl_context) |old| old.unref();
+        priv.shared_gl_context = ctx;
+    }
+
     /// This will get called when there are no more open surfaces.
     fn startQuitTimer(self: *Self) void {
         const priv = self.private();
@@ -1198,8 +1216,16 @@ pub const Application = extern struct {
         self.syncActionAccelerator("win.split-down", .{ .new_split = .down });
         self.syncActionAccelerator("win.split-left", .{ .new_split = .left });
         self.syncActionAccelerator("win.split-up", .{ .new_split = .up });
-        self.syncActionAccelerator("win.copy", .{ .copy_to_clipboard = .mixed });
-        self.syncActionAccelerator("win.paste", .{ .paste_from_clipboard = {} });
+        if (comptime builtin.target.abi.isAndroid()) {
+            const gtk_app = self.as(gtk.Application);
+            const copy_accels = [_:null]?[*:0]const u8{"<Ctrl><Shift>c"};
+            const paste_accels = [_:null]?[*:0]const u8{"<Ctrl><Shift>v"};
+            gtk_app.setAccelsForAction("win.copy", &copy_accels);
+            gtk_app.setAccelsForAction("win.paste", &paste_accels);
+        } else {
+            self.syncActionAccelerator("win.copy", .{ .copy_to_clipboard = .mixed });
+            self.syncActionAccelerator("win.paste", .{ .paste_from_clipboard = {} });
+        }
         self.syncActionAccelerator("win.reset", .{ .reset = {} });
         self.syncActionAccelerator("win.clear", .{ .clear_screen = {} });
         self.syncActionAccelerator("win.prompt-title", .{ .prompt_surface_title = {} });
@@ -1575,6 +1601,11 @@ pub const Application = extern struct {
         if (priv.bell_media) |v| {
             v.unref();
             priv.bell_media = null;
+        }
+
+        if (priv.shared_gl_context) |v| {
+            v.unref();
+            priv.shared_gl_context = null;
         }
 
         gobject.Object.virtual_methods.dispose.call(
@@ -2109,7 +2140,20 @@ pub const Application = extern struct {
     };
 
     pub fn openUrlFallback(self: *Application, kind: apprt.action.OpenUrl.Kind, url: []const u8) void {
-        _ = self;
+        if (comptime builtin.target.abi.isAndroid()) {
+            const win = self.as(gtk.Application).getActiveWindow() orelse {
+                log.warn("unable to open url on android: no active window", .{});
+                return;
+            };
+            const url_z = self.allocator().dupeSentinel(u8, url, 0) catch |err| {
+                log.warn("unable to allocate url string err={}", .{err});
+                return;
+            };
+            defer self.allocator().free(url_z);
+            gtk.showUri(win, url_z.ptr, gdk.CURRENT_TIME);
+            log.info("opened url via gtk.showUri: {s}", .{url});
+            return;
+        }
         // Fallback to the minimal cross-platform way of opening a URL.
         // This is always a safe fallback and enables for example Windows
         // to open URLs (GTK on Windows via WSL is a thing).
@@ -2706,6 +2750,10 @@ const Action = struct {
         self: *Application,
         value: apprt.action.OpenUrl,
     ) void {
+        if (comptime builtin.target.abi.isAndroid()) {
+            self.openUrlFallback(value.kind, value.url);
+            return;
+        }
         if (std.mem.startsWith(u8, value.url, "/")) {
             self.openUrlFallback(value.kind, value.url);
             return;

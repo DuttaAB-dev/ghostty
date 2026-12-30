@@ -11,28 +11,48 @@ exe: *std.Build.Step.Compile,
 install_step: *std.Build.Step.InstallArtifact,
 
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
-    const exe: *std.Build.Step.Compile = b.addExecutable(.{
-        .name = "ghostty",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = cfg.target,
-            .optimize = cfg.optimize,
-            .strip = cfg.strip,
-            .omit_frame_pointer = cfg.omitFramePointer(),
-            .unwind_tables = if (cfg.strip) .none else .sync,
-        }),
-        // Crashes on x86_64 self-hosted on 0.15.1
-        .use_llvm = true,
+    const is_android_so = cfg.target.result.abi.isAndroid() and cfg.app_runtime == .gtk;
+    const root_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = cfg.target,
+        .optimize = cfg.optimize,
+        .strip = cfg.strip,
+        .omit_frame_pointer = cfg.omitFramePointer(),
+        .unwind_tables = if (cfg.strip) .none else .sync,
+        .pic = if (is_android_so) true else null,
     });
+    const exe: *std.Build.Step.Compile = if (is_android_so)
+        b.addLibrary(.{
+            .name = "ghostty",
+            .linkage = .dynamic,
+            .root_module = root_mod,
+            .use_llvm = true,
+        })
+    else
+        b.addExecutable(.{
+            .name = "ghostty",
+            .root_module = root_mod,
+            // Crashes on x86_64 self-hosted on 0.15.1
+            .use_llvm = true,
+        });
+    if (is_android_so) {
+        exe.link_z_max_page_size = 16384;
+    }
     const install_step = b.addInstallArtifact(exe, .{});
 
     // Set PIE if requested
-    if (cfg.pie) exe.pie = true;
+    if (cfg.pie and !is_android_so) exe.pie = true;
 
     // Add the shared dependencies. When building only lib-vt we skip
     // heavy deps so cross-compilation doesn't pull in GTK, etc. An
     // explicit -Demit-exe builds the app alongside lib-vt, so it needs them.
     if (!cfg.emit_lib_vt or cfg.emit_exe) _ = try deps.add(exe);
+
+    if (cfg.target.result.abi.isAndroid()) {
+        if (!is_android_so) exe.pie = true;
+        exe.root_module.pic = true;
+        try @import("android_ndk").addPaths(b, exe);
+    }
 
     // Check for possible issues
     try checkNixShell(exe, cfg);

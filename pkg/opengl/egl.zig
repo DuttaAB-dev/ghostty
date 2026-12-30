@@ -71,6 +71,18 @@ pub fn bindApi(api: c.EGLenum) Error!void {
     }
 }
 
+pub fn getCurrentDisplay() ?*Display {
+    const display = c.eglGetCurrentDisplay();
+    if (display == null) return null;
+    return @ptrCast(display);
+}
+
+pub fn getCurrentContext() ?*Context {
+    const context = c.eglGetCurrentContext();
+    if (context == null) return null;
+    return @ptrCast(context);
+}
+
 /// Returns the client extensions, which are those that are independent
 /// of any display, such as the platforms that can be passed to
 /// `Display.initPlatform`. Returns null if the implementation does not
@@ -91,6 +103,11 @@ pub fn hasExtension(exts: []const u8, name: []const u8) bool {
 }
 
 pub const Display = opaque {
+    pub fn initDefault() Error!*Display {
+        const display = c.eglGetDisplay(c.EGL_DEFAULT_DISPLAY) orelse return mustError();
+        return initialize(display);
+    }
+
     pub fn initPlatform(
         platform: c.EGLenum,
         id: c.EGLNativeDisplayType,

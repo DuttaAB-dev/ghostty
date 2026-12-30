@@ -39,12 +39,16 @@ CIMGUI_API void ImGuiStyle_ImGuiStyle(cimgui::ImGuiStyle* self)
 #if __has_include("backends/imgui_impl_opengl3.h")
 #ifdef ZIGPKG_IMGUI_ENABLE_OPENGL3
 #include "backends/imgui_impl_opengl3.h"
+#if !defined(IMGUI_IMPL_OPENGL_ES3) && !defined(IMGUI_IMPL_OPENGL_ES2)
 #include "backends/imgui_impl_opengl3_loader.h"
+#endif
 
 CIMGUI_API void ImGui_ImplOpenGL3_ShutdownWithLoaderCleanup()
 {
     ::ImGui_ImplOpenGL3_Shutdown();
+#if !defined(IMGUI_IMPL_OPENGL_ES3) && !defined(IMGUI_IMPL_OPENGL_ES2)
     memset(&imgl3wProcs, 0, sizeof(imgl3wProcs));
+#endif
 }
 #endif // ZIGPKG_IMGUI_ENABLE_OPENGL3
 #endif // __has_include("backends/imgui_impl_opengl3.h")

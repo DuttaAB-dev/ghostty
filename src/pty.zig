@@ -137,14 +137,34 @@ const PosixPty = struct {
 
         var master_fd: Fd = undefined;
         var slave_fd: Fd = undefined;
-        if (c.openpty(
-            &master_fd,
-            &slave_fd,
-            null,
-            null,
-            @ptrCast(&sizeCopy),
-        ) < 0)
-            return error.OpenptyFailed;
+        if (comptime builtin.target.abi.isAndroid()) {
+            const ptm = posix.system.open("/dev/ptmx", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, @as(posix.mode_t, 0));
+            if (ptm < 0) return error.OpenptyFailed;
+            errdefer _ = posix.system.close(ptm);
+
+            var devname_buf: [64]u8 = undefined;
+            if (c.grantpt(ptm) != 0 or c.unlockpt(ptm) != 0 or c.ptsname_r(ptm, &devname_buf, devname_buf.len) != 0) {
+                return error.OpenptyFailed;
+            }
+            const devname: [*:0]const u8 = @ptrCast(&devname_buf);
+            const pts = posix.system.open(devname, .{ .ACCMODE = .RDWR, .NOCTTY = true }, @as(posix.mode_t, 0));
+            if (pts < 0) return error.OpenptyFailed;
+            if (c.ioctl(ptm, c.TIOCSWINSZ, &sizeCopy) < 0) {
+                _ = posix.system.close(pts);
+                return error.OpenptyFailed;
+            }
+            master_fd = ptm;
+            slave_fd = pts;
+        } else {
+            if (c.openpty(
+                &master_fd,
+                &slave_fd,
+                null,
+                null,
+                @ptrCast(&sizeCopy),
+            ) < 0)
+                return error.OpenptyFailed;
+        }
         errdefer {
             _ = posix.system.close(master_fd);
             _ = posix.system.close(slave_fd);

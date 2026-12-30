@@ -43,6 +43,10 @@ pub fn distResources(b: *std.Build) struct {
             .link_libc = true,
         }),
     });
+    if (b.graph.host.result.abi.isAndroid()) {
+        exe.linkage = .dynamic;
+        @import("android_ndk").addPaths(b, exe) catch {};
+    }
     exe.root_module.addCSourceFile(.{
         .file = b.path("src/build/framegen/main.c"),
         .flags = &.{},

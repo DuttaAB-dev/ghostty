@@ -55,6 +55,7 @@ fn buildSpirvCross(
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .pic = if (target.result.abi.isAndroid()) true else null,
             .link_libc = true,
             // On MSVC, we must not use linkLibCpp because Zig unconditionally
             // passes -nostdinc++ and then adds its bundled libc++/libc++abi

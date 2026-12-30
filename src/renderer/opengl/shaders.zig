@@ -1,9 +1,12 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const assert = @import("../../quirks.zig").inlineAssert;
 const math = @import("../../math.zig");
 
 const Pipeline = @import("Pipeline.zig");
+
+const is_gles = builtin.target.abi.isAndroid();
 
 const log = std.log.scoped(.opengl);
 
@@ -345,7 +348,28 @@ fn initPostPipeline(data: [:0]const u8) !Pipeline {
 /// quote marks. If we ever want to process `#include`s for custom shaders
 /// then we need to write something better than this for it.
 fn loadShaderCode(comptime path: []const u8) [:0]const u8 {
-    return comptime processIncludes(@embedFile(path), std.fs.path.dirname(path).?);
+    return comptime blk: {
+        const expanded = processIncludes(@embedFile(path), std.fs.path.dirname(path).?);
+        if (!is_gles) break :blk expanded;
+        break :blk patchForGles(expanded);
+    };
+}
+
+/// Rewrite desktop GLSL `#version` directives for OpenGL ES 3.10.
+fn patchForGles(comptime src: [:0]const u8) [:0]const u8 {
+    @setEvalBranchQuota(100_000);
+    const es_header =
+        "#version 310 es\n" ++
+        "precision highp float;\n" ++
+        "precision highp int;\n" ++
+        "precision highp sampler2D;\n";
+    if (std.mem.startsWith(u8, src, "#version 430 core")) {
+        return es_header ++ src["#version 430 core".len..];
+    }
+    if (std.mem.startsWith(u8, src, "#version 330 core")) {
+        return es_header ++ src["#version 330 core".len..];
+    }
+    return src;
 }
 
 /// Used by loadShaderCode

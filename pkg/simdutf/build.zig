@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) !void {
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .pic = if (target.result.abi.isAndroid()) true else null,
             .link_libc = true,
             // We link libcpp even with no_libcxx because simdutf requires
             // libc++ headers at build time. But it doesn't require libc++ at

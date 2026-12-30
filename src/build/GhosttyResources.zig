@@ -24,6 +24,10 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
             .link_libc = true,
         }),
     });
+    if (b.graph.host.result.abi.isAndroid()) {
+        build_data_exe.linkage = .dynamic;
+        try @import("android_ndk").addPaths(b, build_data_exe);
+    }
 
     deps.help_strings.addImport(build_data_exe);
 

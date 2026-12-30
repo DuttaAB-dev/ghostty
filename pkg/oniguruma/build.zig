@@ -57,6 +57,7 @@ fn buildLib(b: *std.Build, options: anytype) !*std.Build.Step.Compile {
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .pic = if (target.result.abi.isAndroid()) true else null,
             .link_libc = true,
         }),
         .linkage = .static,

@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) !void {
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .pic = if (target.result.abi.isAndroid()) true else null,
             .link_libc = true,
             // On MSVC, we must not use linkLibCpp because Zig unconditionally
             // passes -nostdinc++ and then adds its bundled libc++/libc++abi
@@ -65,6 +66,9 @@ pub fn build(b: *std.Build) !void {
     });
     if (backend_opengl3) try define_flags.appendSlice(b.allocator, &.{
         "-DZIGPKG_IMGUI_ENABLE_OPENGL3=1",
+    });
+    if (backend_opengl3 and target.result.abi.isAndroid()) try define_flags.appendSlice(b.allocator, &.{
+        "-DIMGUI_IMPL_OPENGL_ES3=1",
     });
     if (target.result.os.tag == .windows) {
         try define_flags.appendSlice(b.allocator, &.{

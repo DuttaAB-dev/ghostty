@@ -148,6 +148,26 @@ fn logFn(
         );
     }
 
+    android: {
+        if (comptime !builtin.target.abi.isAndroid()) break :android;
+        const prio: c_int = switch (level) {
+            .debug => 3, // ANDROID_LOG_DEBUG
+            .info => 4, // ANDROID_LOG_INFO
+            .warn => 5, // ANDROID_LOG_WARN
+            .err => 6, // ANDROID_LOG_ERROR
+        };
+        const prefix = if (scope == .default) "" else "(" ++ @tagName(scope) ++ "): ";
+        var buf: [2048]u8 = undefined;
+        var w = std.Io.Writer.fixed(buf[0 .. buf.len - 1]);
+        w.print(prefix ++ format, args) catch {};
+        buf[w.end] = 0;
+        const msg: [:0]const u8 = buf[0..w.end :0];
+        const log_ext = struct {
+            extern "log" fn __android_log_write(prio: c_int, tag: [*:0]const u8, text: [*:0]const u8) c_int;
+        };
+        _ = log_ext.__android_log_write(prio, "Ghostty", msg.ptr);
+    }
+
     stderr: {
         // don't log debug messages to stderr unless we are a debug build
         if (comptime builtin.mode != .debug and level == .debug) break :stderr;

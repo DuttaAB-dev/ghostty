@@ -1,3 +1,10 @@
+> **Fork (`DuttaAB-dev/ghostty`) — Android / Termux Port Changes** (based on `3aec13b`, `1.4.1-dev`, `aarch64-linux-android.31`, 16 KB page-aligned)
+>
+> - **OpenGL ES 3.1/3.2 renderer & shaders:** `pkg/opengl/egl.zig` (`Display.initDefault()`, `getCurrentDisplay()`, `getCurrentContext()`), `src/renderer/opengl/Device.zig` (GLES 3 config, optional `share_context`), `src/renderer/opengl/Texture.zig` (hardware `swizzle_bgra` via `GL_TEXTURE_SWIZZLE_R/B`), `src/renderer/opengl/Target.zig` (guarded `GL_FRAMEBUFFER_SRGB`), `src/renderer/opengl/shaders.zig` (`patchForGles()` -> `#version 310 es`), and all 8 GLSL shaders under `src/renderer/shaders/glsl/`.
+> - **Zero-copy `GdkGLTexture` GPU presentation:** `src/renderer/OpenGL.zig` (shared EGL context, ref-counted `GlTexturePool`, Y-flipped `glBlitFramebuffer`, `glFenceSync` + `glFlush`), `src/apprt/gtk/class/application.zig` (stores/disposes shared `GdkGLContext`), `src/apprt/gtk/class/surface.zig` (creates/realizes shared `GdkGLContext` on Android), `src/apprt/gtk/class/render_surface.zig` (`GdkGLTextureBuilder` + thread-safe recycle callback).
+> - **Android shared-library build:** `pkg/android-ndk/build.zig`, `pkg/translate-c/build.zig`, `pkg/dcimgui/{build.zig,ext.cpp}`, `pkg/{glslang,oniguruma,simdutf,spirv-cross}/build.zig`, `src/build/{SharedDeps,GhosttyExe,GhosttyFrameData,GhosttyResources}.zig`, `src/build_config.zig` (`Artifact.detect()`), `src/main.zig` (C `main` export).
+> - **Android runtime integration:** `src/main_ghostty.zig` (routes `std.log` to `__android_log_write`), `src/pty.zig` (Android `openpty`), `src/termio/Exec.zig` (`/system/bin/sh` fallback), `src/apprt/gtk/class/application.zig` (guarded `glib.logSetWriterFunc`, `Ctrl+Shift+C`/`V` menu accelerators, `gtk.showUri()` for opening links), `src/apprt/gtk/desktop_notifications.zig` (JNI bridge to Android notifications via UTF-16 `NewString`, skips 3s focused auto-withdraw).
+
 <!-- LOGO -->
 <h1>
 <p align="center">

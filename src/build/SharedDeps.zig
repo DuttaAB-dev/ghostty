@@ -250,7 +250,9 @@ pub fn add(
         );
 
         if (b.systemIntegrationOption("freetype", .{})) {
-            step.root_module.linkSystemLibrary("bzip2", dynamic_link_opts);
+            if (!target.result.abi.isAndroid()) {
+                step.root_module.linkSystemLibrary("bzip2", dynamic_link_opts);
+            }
             step.root_module.linkSystemLibrary("freetype2", dynamic_link_opts);
         } else {
             step.root_module.linkLibrary(freetype_dep.artifact("freetype"));
@@ -661,8 +663,8 @@ pub fn add(
         }
     }
 
-    // If we're building an exe then we have additional dependencies.
-    if (step.kind != .lib) {
+    // If we're building an exe (or the Android GTK shared lib) then we have additional dependencies.
+    if (step.kind != .lib or (target.result.abi.isAndroid() and self.config.app_runtime == .gtk and std.mem.eql(u8, step.name, "ghostty"))) {
         // We always statically compile glad
         step.root_module.addIncludePath(b.path("vendor/glad/include/"));
         step.root_module.addCSourceFile(.{
@@ -676,7 +678,14 @@ pub fn add(
                 .file = b.path("vendor/glad/src/glad_egl.c"),
                 .flags = &.{},
             });
-            step.root_module.linkSystemLibrary("egl", dynamic_link_opts);
+            step.root_module.linkSystemLibrary(
+                if (target.result.abi.isAndroid()) "EGL" else "egl",
+                dynamic_link_opts,
+            );
+            if (target.result.abi.isAndroid()) {
+                step.root_module.linkSystemLibrary("GLESv3", dynamic_link_opts);
+                step.root_module.linkSystemLibrary("log", dynamic_link_opts);
+            }
         }
 
         // When we're targeting flatpak we ALWAYS link GTK so we
@@ -732,7 +741,6 @@ fn addGtk(
         .{ "graphene", "graphene1" },
         .{ "gsk", "gsk4" },
         .{ "gtk", "gtk4" },
-        .{ "xlib", "xlib2" },
     };
     inline for (gobject_imports) |import| {
         const name, const module = import;
@@ -756,6 +764,7 @@ fn addGtk(
     });
 
     if (self.config.x11) {
+        step.root_module.addImport("xlib", gobject.module("xlib2"));
         // X11 headers
         try translate_c.addImportToModule(b, "x11_c", step.root_module, .{
             .source = .{ .includes = .{ .files = &.{
@@ -1064,6 +1073,10 @@ fn gtkDistResourcesUncached(b: *std.Build) GtkResources {
                 .link_libc = true,
             }),
         });
+        if (b.graph.host.result.abi.isAndroid()) {
+            check_exe.linkage = .dynamic;
+            @import("android_ndk").addPaths(b, check_exe) catch {};
+        }
 
         // Adwaita headers
         translate_c.addImportToModule(b, "adw_c", check_exe.root_module, .{

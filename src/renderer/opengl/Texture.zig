@@ -18,6 +18,10 @@ pub const Options = struct {
     mag_filter: gl.Texture.MagFilter,
     wrap_s: gl.Texture.Wrap,
     wrap_t: gl.Texture.Wrap,
+    /// When true, the uploaded bytes are in BGRA order inside an RGBA8
+    /// texture, so swizzle R<->B on sample (used on GLES where GL_BGRA
+    /// is not a valid upload format for GL_RGBA8).
+    swizzle_bgra: bool = false,
 };
 
 texture: gl.Texture,
@@ -54,6 +58,10 @@ pub fn init(
         texbind.parameter(.wrap_t, opts.wrap_t) catch return error.OpenGLFailed;
         texbind.parameter(.min_filter, opts.min_filter) catch return error.OpenGLFailed;
         texbind.parameter(.mag_filter, opts.mag_filter) catch return error.OpenGLFailed;
+        if (opts.swizzle_bgra) {
+            texbind.parameter(.swizzle_r, @intCast(gl.c.GL_BLUE)) catch return error.OpenGLFailed;
+            texbind.parameter(.swizzle_b, @intCast(gl.c.GL_RED)) catch return error.OpenGLFailed;
+        }
         texbind.image2D(
             0,
             opts.internal_format,

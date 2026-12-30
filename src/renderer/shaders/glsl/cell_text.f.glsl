@@ -1,14 +1,17 @@
 #include "common.glsl"
 
+#ifdef GL_ES
+layout(binding = 0) uniform sampler2D atlas_grayscale;
+layout(binding = 1) uniform sampler2D atlas_color;
+#else
 layout(binding = 0) uniform sampler2DRect atlas_grayscale;
 layout(binding = 1) uniform sampler2DRect atlas_color;
+#endif
 
-in CellTextVertexOut {
-    flat uint atlas;
-    flat vec4 color;
-    flat vec4 bg_color;
-    vec2 tex_coord;
-} in_data;
+flat in uint v_atlas;
+flat in vec4 v_color;
+flat in vec4 v_bg_color;
+in vec2 v_tex_coord;
 
 // Values `atlas` can take.
 const uint ATLAS_GRAYSCALE = 0u;
@@ -18,15 +21,15 @@ const uint ATLAS_COLOR = 1u;
 layout(location = 0) out vec4 out_FragColor;
 
 void main() {
-    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0;
-    bool use_linear_correction = (bools & USE_LINEAR_CORRECTION) != 0;
+    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0u;
+    bool use_linear_correction = (bools & USE_LINEAR_CORRECTION) != 0u;
 
-    switch (in_data.atlas) {
+    switch (v_atlas) {
         default:
         case ATLAS_GRAYSCALE:
         {
             // Our input color is always linear.
-            vec4 color = in_data.color;
+            vec4 color = v_color;
 
             // If we're not doing linear blending, then we need to
             // re-apply the gamma encoding to our color manually.
@@ -40,7 +43,11 @@ void main() {
             }
 
             // Fetch our alpha mask for this pixel.
-            float a = texture(atlas_grayscale, in_data.tex_coord).r;
+#ifdef GL_ES
+            float a = texelFetch(atlas_grayscale, ivec2(v_tex_coord), 0).r;
+#else
+            float a = texture(atlas_grayscale, v_tex_coord).r;
+#endif
 
             // Linear blending weight correction corrects the alpha value to
             // produce blending results which match gamma-incorrect blending.
@@ -55,7 +62,7 @@ void main() {
                 //
                 // This yields virtually identical results for grayscale blending,
                 // and very similar but non-identical results for color blending.
-                vec4 bg = in_data.bg_color;
+                vec4 bg = v_bg_color;
                 float fg_l = luminance(color.rgb);
                 float bg_l = luminance(bg.rgb);
                 // To avoid numbers going haywire, we don't apply correction
@@ -77,7 +84,11 @@ void main() {
 
         case ATLAS_COLOR:
         {
-            vec4 color = texture(atlas_color, in_data.tex_coord);
+#ifdef GL_ES
+            vec4 color = texelFetch(atlas_color, ivec2(v_tex_coord), 0);
+#else
+            vec4 color = texture(atlas_color, v_tex_coord);
+#endif
 
             // `src/font/face/freetype.zig` has a `renderGlyph()` that requests
             // sRGB with premultiplied alpha.

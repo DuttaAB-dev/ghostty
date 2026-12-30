@@ -27,14 +27,16 @@ pub fn addPaths(b: *std.Build, step: *std.Build.Step.Compile) !void {
             libc: std.Build.LazyPath,
             cpp_include: std.Build.LazyPath,
             lib: std.Build.LazyPath,
+            api_lib: std.Build.LazyPath,
         }) = .empty;
     };
 
     const target = step.rootModuleTarget();
+    const api_level = @min(target.os.version_range.linux.android, 35);
     const gop = try Cache.map.getOrPut(b.allocator, .{
         .arch = target.cpu.arch,
         .abi = target.abi,
-        .api_level = target.os.version_range.linux.android,
+        .api_level = api_level,
     });
 
     if (!gop.found_existing) {
@@ -74,7 +76,7 @@ pub fn addPaths(b: *std.Build, step: *std.Build.Step.Compile) !void {
             "usr",
             "lib",
             ndk_triple,
-            b.fmt("{d}", .{target.os.version_range.linux.android}),
+            b.fmt("{d}", .{api_level}),
         });
         const lib = b.pathJoin(&.{
             sysroot,
@@ -110,14 +112,17 @@ pub fn addPaths(b: *std.Build, step: *std.Build.Step.Compile) !void {
             .libc = libc_path,
             .cpp_include = .{ .cwd_relative = cpp_include },
             .lib = .{ .cwd_relative = lib },
+            .api_lib = .{ .cwd_relative = c_runtime_dir },
         };
     }
 
     const value = gop.value_ptr.* orelse return error.AndroidNDKNotFound;
 
     step.setLibCFile(value.libc);
+    step.each_lib_rpath = false;
     step.root_module.addSystemIncludePath(value.cpp_include);
     step.root_module.addLibraryPath(value.lib);
+    step.root_module.addLibraryPath(value.api_lib);
 }
 
 fn findNDKPath(b: *std.Build) ?[]const u8 {

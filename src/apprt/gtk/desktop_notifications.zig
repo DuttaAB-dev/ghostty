@@ -1,10 +1,13 @@
 //! Sends and clears desktop notifications associated with a single GTK surface.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const gdk = @import("gdk");
 const gio = @import("gio");
 const glib = @import("glib");
+const gtk = @import("gtk");
 const Application = @import("class/application.zig").Application;
 
 const DesktopNotifications = @This();
@@ -74,9 +77,15 @@ pub fn send(
 
     var id_buf: [64]u8 = undefined;
     const id = formatId(&id_buf, self.surface_id, hash);
-    app.sendNotification(id, notification);
+    if (comptime builtin.target.abi.isAndroid()) {
+        androidNotify.show(id, display_title, body);
+    } else {
+        app.sendNotification(id, notification);
+    }
 
-    if (focused and tracked) self.scheduleTimeout(alloc, hash);
+    if (comptime !builtin.target.abi.isAndroid()) {
+        if (focused and tracked) self.scheduleTimeout(alloc, hash);
+    }
 }
 
 /// Withdraw delivered notifications and cancel their timers. GIO's freedesktop
@@ -144,8 +153,149 @@ fn withdraw(
 ) void {
     var id_buf: [64]u8 = undefined;
     const id = formatId(&id_buf, self.surface_id, hash);
-    Application.default().as(gio.Application).withdrawNotification(id);
+    if (comptime builtin.target.abi.isAndroid()) {
+        androidNotify.withdraw(id);
+    } else {
+        Application.default().as(gio.Application).withdrawNotification(id);
+    }
 }
+
+const androidNotify = struct {
+    const JObject = ?*anyopaque;
+    const JClass = ?*anyopaque;
+    const JMethodID = ?*anyopaque;
+    const JString = ?*anyopaque;
+    const JEnv = *const [*]const ?*const anyopaque;
+
+    const JValue = extern union {
+        l: JObject,
+    };
+
+    extern fn gdk_android_display_get_env(display: *gdk.Display) ?JEnv;
+    extern fn gdk_android_toplevel_get_activity(toplevel: *gdk.Surface) JObject;
+
+    inline fn fnAt(comptime T: type, env: JEnv, slot: usize) T {
+        return @ptrCast(@alignCast(env.*[slot].?));
+    }
+
+    fn exceptionClearIfAny(env: JEnv) bool {
+        const check = fnAt(*const fn (JEnv) callconv(.c) u8, env, 228);
+        if (check(env) != 0) {
+            const clear_fn = fnAt(*const fn (JEnv) callconv(.c) void, env, 17);
+            clear_fn(env);
+            return true;
+        }
+        return false;
+    }
+
+    fn makeJavaString(env: JEnv, utf8: [:0]const u8) JString {
+        var written: c_long = 0;
+        var gerr: ?*glib.Error = null;
+        if (glib.utf8ToUtf16(utf8.ptr, @intCast(utf8.len), null, &written, &gerr)) |utf16| {
+            defer glib.free(utf16);
+            const new_str = fnAt(*const fn (JEnv, [*]const u16, i32) callconv(.c) JString, env, 163);
+            return new_str(env, @ptrCast(utf16), @intCast(written));
+        }
+        if (gerr) |e| e.free();
+        const new_str_utf = fnAt(*const fn (JEnv, [*:0]const u8) callconv(.c) JString, env, 167);
+        return new_str_utf(env, utf8.ptr);
+    }
+
+    fn getAppAndEnv() ?struct { env: JEnv, app: JObject, cls: JClass } {
+        const display = gdk.Display.getDefault() orelse return null;
+        const env = gdk_android_display_get_env(display) orelse return null;
+        const gtk_app = Application.default().as(gtk.Application);
+        const win = gtk_app.getActiveWindow() orelse return null;
+        const surface = win.as(gtk.Native).getSurface() orelse return null;
+        const activity = gdk_android_toplevel_get_activity(surface) orelse return null;
+
+        const push_frame = fnAt(*const fn (JEnv, i32) callconv(.c) i32, env, 19);
+        if (push_frame(env, 12) != 0) return null;
+
+        const get_cls = fnAt(*const fn (JEnv, JObject) callconv(.c) JClass, env, 31);
+        const get_mid = fnAt(*const fn (JEnv, JClass, [*:0]const u8, [*:0]const u8) callconv(.c) JMethodID, env, 33);
+        const call_obj = fnAt(*const fn (JEnv, JObject, JMethodID, ?*const JValue) callconv(.c) JObject, env, 36);
+        const pop_frame = fnAt(*const fn (JEnv, JObject) callconv(.c) JObject, env, 20);
+
+        const act_cls = get_cls(env, activity) orelse {
+            _ = pop_frame(env, null);
+            return null;
+        };
+        const del_ref = fnAt(*const fn (JEnv, JObject) callconv(.c) void, env, 23);
+        const get_app_mid = get_mid(env, act_cls, "getApplication", "()Landroid/app/Application;") orelse {
+            _ = exceptionClearIfAny(env);
+            del_ref(env, activity);
+            _ = pop_frame(env, null);
+            return null;
+        };
+        const app = call_obj(env, activity, get_app_mid, null) orelse {
+            _ = exceptionClearIfAny(env);
+            del_ref(env, activity);
+            _ = pop_frame(env, null);
+            return null;
+        };
+        del_ref(env, activity);
+        const app_cls = get_cls(env, app) orelse {
+            _ = pop_frame(env, null);
+            return null;
+        };
+        return .{ .env = env, .app = app, .cls = app_cls };
+    }
+
+    fn show(id: [:0]const u8, title: [:0]const u8, body: [:0]const u8) void {
+        const ctx = getAppAndEnv() orelse {
+            log.warn("android notification skipped: no active activity/JNI env", .{});
+            return;
+        };
+        const pop_frame = fnAt(*const fn (JEnv, JObject) callconv(.c) JObject, ctx.env, 20);
+        defer _ = pop_frame(ctx.env, null);
+
+        const get_mid = fnAt(*const fn (JEnv, JClass, [*:0]const u8, [*:0]const u8) callconv(.c) JMethodID, ctx.env, 33);
+        const mid = get_mid(
+            ctx.env,
+            ctx.cls,
+            "showNotification",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        ) orelse {
+            _ = exceptionClearIfAny(ctx.env);
+            log.warn("android notification method showNotification not found", .{});
+            return;
+        };
+
+        var args = [3]JValue{
+            .{ .l = makeJavaString(ctx.env, id) },
+            .{ .l = makeJavaString(ctx.env, title) },
+            .{ .l = makeJavaString(ctx.env, body) },
+        };
+        const call_void = fnAt(*const fn (JEnv, JObject, JMethodID, [*]const JValue) callconv(.c) void, ctx.env, 63);
+        call_void(ctx.env, ctx.app, mid, &args);
+        if (exceptionClearIfAny(ctx.env)) {
+            log.warn("android showNotification threw JNI exception", .{});
+        }
+    }
+
+    fn withdraw(id: [:0]const u8) void {
+        const ctx = getAppAndEnv() orelse return;
+        const pop_frame = fnAt(*const fn (JEnv, JObject) callconv(.c) JObject, ctx.env, 20);
+        defer _ = pop_frame(ctx.env, null);
+
+        const get_mid = fnAt(*const fn (JEnv, JClass, [*:0]const u8, [*:0]const u8) callconv(.c) JMethodID, ctx.env, 33);
+        const mid = get_mid(
+            ctx.env,
+            ctx.cls,
+            "withdrawNotification",
+            "(Ljava/lang/String;)V",
+        ) orelse {
+            _ = exceptionClearIfAny(ctx.env);
+            return;
+        };
+
+        var args = [1]JValue{.{ .l = makeJavaString(ctx.env, id) }};
+        const call_void = fnAt(*const fn (JEnv, JObject, JMethodID, [*]const JValue) callconv(.c) void, ctx.env, 63);
+        call_void(ctx.env, ctx.app, mid, &args);
+        _ = exceptionClearIfAny(ctx.env);
+    }
+};
 
 fn scheduleTimeout(
     self: *DesktopNotifications,

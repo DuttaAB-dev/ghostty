@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = @import("../../../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const adw = @import("adw");
@@ -1821,6 +1822,62 @@ pub const Surface = extern struct {
                 const gdk_surface = gtk_native.getSurface() orelse return .{};
                 const gdk_display = gdk_surface.getDisplay();
 
+                if (comptime builtin.target.abi.isAndroid()) {
+                    const app = Application.default();
+                    if (app.sharedGlContext()) |existing| {
+                        const prev = gdk.GLContext.getCurrent();
+                        if (prev) |p| _ = p.ref();
+                        existing.makeCurrent();
+                        defer if (prev) |p| {
+                            p.makeCurrent();
+                            p.unref();
+                        } else {
+                            gdk.GLContext.clearCurrent();
+                        };
+                        if (renderer.Device.egl.getCurrentDisplay()) |egl_display| {
+                            return .{
+                                .display = egl_display,
+                                .share_context = renderer.Device.egl.getCurrentContext(),
+                            };
+                        }
+                    } else {
+                        var err_: ?*glib.Error = null;
+                        defer if (err_) |e| e.free();
+                        if (gdk_display.createGlContext(&err_)) |gl_ctx| {
+                            if (gl_ctx.realize(&err_) != 0) {
+                                const prev = gdk.GLContext.getCurrent();
+                                if (prev) |p| _ = p.ref();
+                                gl_ctx.makeCurrent();
+                                defer if (prev) |p| {
+                                    p.makeCurrent();
+                                    p.unref();
+                                } else {
+                                    gdk.GLContext.clearCurrent();
+                                };
+                                const egl_display = renderer.Device.egl.getCurrentDisplay();
+                                const egl_ctx = renderer.Device.egl.getCurrentContext();
+                                if (egl_display != null and egl_ctx != null) {
+                                    app.setSharedGlContext(gl_ctx);
+                                    log.info("created shared GdkGLContext for zero-copy presentation", .{});
+                                    return .{
+                                        .display = egl_display,
+                                        .share_context = egl_ctx,
+                                    };
+                                }
+                                log.warn("shared GdkGLContext returned null EGL display/context", .{});
+                            } else {
+                                log.warn("failed to realize shared GdkGLContext err={s}", .{
+                                    if (err_) |e| e.f_message orelse "(unknown)" else "(unknown)",
+                                });
+                            }
+                            gl_ctx.unref();
+                        } else {
+                            log.warn("failed to create shared GdkGLContext err={s}", .{
+                                if (err_) |e| e.f_message orelse "(unknown)" else "(unknown)",
+                            });
+                        }
+                    }
+                }
                 if (comptime build_options.wayland) {
                     const gdk_wayland = @import("gdk_wayland");
                     if (gobject.ext.cast(gdk_wayland.WaylandDisplay, gdk_display)) |wl| {

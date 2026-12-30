@@ -852,7 +852,7 @@ const Subprocess = struct {
                 // is put into the binary data and not the stack.
                 break :oom comptime switch (builtin.target.os.tag) {
                     .windows => &.{"cmd.exe"},
-                    else => &.{"/bin/sh"},
+                    else => &.{if (builtin.target.abi.isAndroid()) "/system/bin/sh" else "/bin/sh"},
                 };
             },
 
@@ -2022,7 +2022,7 @@ fn execCommand(
                 // Additionally, some environments (NixOS, I found) use /bin/sh
                 // to setup some environment variables that are important to
                 // have set.
-                try args.append(alloc, "/bin/sh");
+                try args.append(alloc, if (builtin.target.abi.isAndroid()) "/system/bin/sh" else "/bin/sh");
                 if (internal_os.isFlatpak()) try args.append(alloc, "-l");
                 try args.append(alloc, "-c");
             }

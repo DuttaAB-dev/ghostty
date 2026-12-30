@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const build_config = @import("build_config.zig");
 
 /// See build_config.ExeEntrypoint for why we do this.
@@ -13,7 +14,34 @@ const entrypoint = switch (build_config.exe_entrypoint) {
 };
 
 /// The main entrypoint for the program.
-pub const main = entrypoint.main;
+pub const main = if (builtin.target.abi.isAndroid() and build_config.exe_entrypoint == .ghostty)
+    void{}
+else
+    entrypoint.main;
+
+comptime {
+    if (builtin.target.abi.isAndroid() and build_config.exe_entrypoint == .ghostty) {
+        @export(&androidMain, .{ .name = "main" });
+    }
+}
+
+fn androidMain(
+    argc: c_int,
+    argv: [*]const [*:0]const u8,
+    envp: [*:null]const ?[*:0]const u8,
+) callconv(.c) c_int {
+    var env_len: usize = 0;
+    while (envp[env_len] != null) : (env_len += 1) {}
+    const minimal: std.process.Init.Minimal = .{
+        .args = .{ .vector = argv[0..@intCast(argc)] },
+        .environ = .{ .block = .{ .slice = envp[0..env_len :null] } },
+    };
+    entrypoint.main(minimal) catch |err| {
+        std.log.err("ghostty main failed: {}", .{err});
+        return 1;
+    };
+    return 0;
+}
 
 /// Standard options such as logger overrides.
 pub const std_options: std.Options = if (@hasDecl(entrypoint, "std_options"))
